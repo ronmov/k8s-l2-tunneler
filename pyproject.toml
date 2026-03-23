@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "k8s-l2-tunneler"
+version = "0.1.0"
+description = "Layer-2 TAP tunnel into a Kubernetes cluster via pod NAD bridge"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "Apache-2.0"
+authors = [
+    {name = "ronmov", email = "ruin1212@gmail.com"},
+]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: System :: Networking",
+]
+dependencies = [
+    "click",
+    "kubernetes",
+]
+
+[project.scripts]
+k8s-l2-tunneler = "k8s_l2_tunneler.cli:main"
+
+[dependency-groups]
+dev = [
+    "ipython>=8.12.3",
+    "mypy>=1.14.1",
+    "ruff>=0.15.7",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/k8s_l2_tunneler"]
+
+# ── Ruff ──────────────────────────────────────────────────────────────────────
+
+[tool.ruff]
+target-version = "py38"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+ignore = [
+    "UP006", "UP045", # Project must be py38 compatible
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/k8s_l2_tunneler/scripts.py" = ["E501"]  # shell scripts have long lines
+
+# ── Mypy ──────────────────────────────────────────────────────────────────────
+
+[tool.mypy]
+python_version = "3.8"
+strict = true
+ignore_missing_imports = true
