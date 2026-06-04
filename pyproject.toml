@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "k8s-l2-tunneler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Layer-2 TAP tunnel into a Kubernetes cluster via pod NAD bridge"
 readme = "README.md"
 requires-python = ">=3.8"
