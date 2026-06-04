@@ -34,6 +34,7 @@ from k8s_l2_tunneler.config import (
     NAT_HOLE_PUNCH_PORT,
     POD_INTERNAL_PORT,
     WG_DEV_LISTEN_PORT,
+    WG_HANDSHAKE_TIMEOUT,
     AlreadyExistsError,
     DonorIdentity,
     LocalState,
@@ -61,16 +62,20 @@ def connect_cluster(
     behind_nat: bool = False,
     dev_ip: Optional[str] = None,
     nat_ip: Optional[str] = None,
+    wg_listen_port: int = WG_DEV_LISTEN_PORT,
+    wg_handshake_timeout: int = WG_HANDSHAKE_TIMEOUT,
 ) -> None:
     """Create tunnel pod + donor pod + NAD. Steal donor's default-iface identity.
 
     Args:
-        behind_nat: When True, perform UDP NAT hole punching instead of
-                    connecting directly to the node's external IP.
-        dev_ip:     IP of the developer machine as reachable FROM the pod.
-                    Auto-detected when None (requires ``ip route get`` to work).
-        nat_ip:     Public IP of the cluster-side NAT.  Auto-extracted from the
-                    active kubeconfig server URL when None.
+        behind_nat:           When True, perform UDP NAT hole punching instead of
+                              connecting directly to the node's external IP.
+        dev_ip:               IP of the developer machine as reachable FROM the pod.
+                              Auto-detected when None (requires ``ip route get`` to work).
+        nat_ip:               Public IP of the cluster-side NAT.  Auto-extracted from the
+                              active kubeconfig server URL when None.
+        wg_listen_port:       Local UDP port WireGuard listens on in NAT mode.
+        wg_handshake_timeout: Seconds to wait for the WireGuard handshake in NAT mode.
     """
     ids = derive_cluster_ids(namespace, owner, local_iface_name)
 
@@ -183,7 +188,9 @@ def connect_cluster(
             if behind_nat:
                 assert dev_ip
                 print("[7/7] WireGuard NAT key exchange + VXLAN setup...")
-                wg_iface = _setup_wg_nat(v1, ids, namespace, dev_ip, wg_subnet)
+                wg_iface = _setup_wg_nat(
+                    v1, ids, namespace, dev_ip, wg_subnet, wg_listen_port, wg_handshake_timeout
+                )
             else:
                 print("[7/7] WireGuard key exchange + VXLAN setup...")
                 dev_priv, dev_pub = net_ops.generate_wg_keypair()
@@ -238,6 +245,8 @@ def connect_cni(
     behind_nat: bool = False,
     dev_ip: Optional[str] = None,
     nat_ip: Optional[str] = None,
+    wg_listen_port: int = WG_DEV_LISTEN_PORT,
+    wg_handshake_timeout: int = WG_HANDSHAKE_TIMEOUT,
 ) -> None:
     """Single tunnel pod annotated with an existing CNI NAD. No donor pod needed."""
     ids = derive_cni_ids(namespace, owner, cni_name, cni_ns, local_iface_name)
@@ -296,7 +305,11 @@ def connect_cni(
         print(f"      ip={identity.pod_ip} mac={identity.pod_mac}")
 
         k8s_ops.signal_proceed(v1, namespace, ids.tunnel_pod_name)
-        k8s_ops.wait_for_done(v1, namespace, ids.tunnel_pod_name)
+        # TODO: Calling wait_for_done on the tunnel pod hangs forever on using wireguard because:
+        # `[pod] Waiting for orchestrator to write the developer public key` -
+        # the key is never written because the client writes it later on during this function.
+        # Not calling it is a race.
+        # k8s_ops.wait_for_done(v1, namespace, ids.tunnel_pod_name)
 
         if tunnel_type == TunnelType.SOCAT:
             if behind_nat:
@@ -329,7 +342,9 @@ def connect_cni(
             if behind_nat:
                 assert dev_ip
                 print("[5/5] WireGuard NAT key exchange + VXLAN setup...")
-                wg_iface = _setup_wg_nat(v1, ids, namespace, dev_ip, wg_subnet)
+                wg_iface = _setup_wg_nat(
+                    v1, ids, namespace, dev_ip, wg_subnet, wg_listen_port, wg_handshake_timeout
+                )
             else:
                 print("[5/5] WireGuard key exchange + VXLAN setup...")
                 dev_priv, dev_pub = net_ops.generate_wg_keypair()
@@ -527,17 +542,19 @@ def _setup_wg_nat(
     namespace: str,
     dev_ip: str,
     wg_subnet: str,
+    wg_listen_port: int = WG_DEV_LISTEN_PORT,
+    wg_handshake_timeout: int = WG_HANDSHAKE_TIMEOUT,
 ) -> str:
     """Set up WireGuard for NAT-traversal mode. Returns the WG interface name.
 
     Protocol
     ────────
     1. Developer generates a WG keypair and creates a WG interface that
-       LISTENS on WG_DEV_LISTEN_PORT (no peer endpoint configured yet).
+       LISTENS on wg_listen_port (no peer endpoint configured yet).
     2. Developer writes its public key to the pod (existing mechanism).
-    3. Developer also writes dev_ip:WG_DEV_LISTEN_PORT to /tmp/dev_endpoint.
+    3. Developer also writes dev_ip:wg_listen_port to /tmp/dev_endpoint.
     4. Pod's WG reads dev_endpoint and configures the peer WITH that endpoint,
-       then sends a WG handshake initiation to dev_ip:WG_DEV_LISTEN_PORT.
+       then sends a WG handshake initiation to dev_ip:wg_listen_port.
     5. The cluster NAT creates a binding: NAT_IP:X → pod:POD_INTERNAL_PORT.
     6. Developer's WG receives and authenticates the handshake via the known
        pod public key; it learns the peer endpoint from the source address.
@@ -555,16 +572,16 @@ def _setup_wg_nat(
         pod_wg_pubkey=pod_pub,
         dev_wg_privkey=dev_priv,
         wg_subnet=wg_subnet,
-        dev_wg_listen_port=WG_DEV_LISTEN_PORT,
+        dev_wg_listen_port=wg_listen_port,
     )
 
     # Tell the pod who to connect to.  The pod script checks for /tmp/dev_endpoint
     # and, if present, adds the endpoint to the wg peer config.
     k8s_ops.write_dev_pubkey(v1, namespace, ids.tunnel_pod_name, dev_pub)
-    k8s_ops.write_dev_endpoint(v1, namespace, ids.tunnel_pod_name, dev_ip, WG_DEV_LISTEN_PORT)
+    k8s_ops.write_dev_endpoint(v1, namespace, ids.tunnel_pod_name, dev_ip, wg_listen_port)
 
     # Block until the pod's WG handshake reaches the developer.
-    net_ops.wait_for_wg_handshake(wg_iface)
+    net_ops.wait_for_wg_handshake(wg_iface, timeout=wg_handshake_timeout)
 
     return wg_iface
 

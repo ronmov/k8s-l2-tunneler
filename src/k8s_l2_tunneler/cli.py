@@ -21,6 +21,7 @@ from k8s_l2_tunneler.config import (
     TUNNEL_TYPE_VALUES,
     WG_DEFAULT_SUBNET,
     WG_DEV_LISTEN_PORT,
+    WG_HANDSHAKE_TIMEOUT,
     NatHolePunchError,
     RouteAlreadyInUseError,
     TunnelerError,
@@ -228,6 +229,26 @@ _nat_options = [
             "when omitted."
         ),
     ),
+    click.option(
+        "--wg-listen-port",
+        "wg_listen_port",
+        default=WG_DEV_LISTEN_PORT,
+        show_default=True,
+        help=(
+            "Local UDP port WireGuard listens on in NAT mode (vxlan-wg only). "
+            "The pod initiates the WG handshake to this port to punch the NAT hole."
+        ),
+    ),
+    click.option(
+        "--wg-handshake-timeout",
+        "wg_handshake_timeout",
+        default=WG_HANDSHAKE_TIMEOUT,
+        show_default=True,
+        help=(
+            "Seconds to wait for the WireGuard handshake to complete in NAT mode "
+            "(vxlan-wg only). Also used as the NAT hole-punch failure deadline."
+        ),
+    ),
 ]
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -270,6 +291,8 @@ def connect_to_cluster(
     node_selector: Optional[Dict[str, str]],
     nat_ip: Optional[str],
     dev_ip: Optional[str],
+    wg_listen_port: int,
+    wg_handshake_timeout: int,
 ) -> None:
     """Tunnel into the cluster network. Creates tunnel pod + donor pod + NAD.
 
@@ -293,7 +316,7 @@ def connect_to_cluster(
     """
     _require_root()
     _check_tunnel_tool(tunnel_type, wg_subnet)
-    _nat_pre_check(behind_nat, tunnel_type, NAT_HOLE_PUNCH_PORT, WG_DEV_LISTEN_PORT)
+    _nat_pre_check(behind_nat, tunnel_type, NAT_HOLE_PUNCH_PORT, wg_listen_port)
 
     ns = namespace or owner
     v1, apps, custom = _clients()
@@ -313,6 +336,8 @@ def connect_to_cluster(
             behind_nat=behind_nat,
             dev_ip=dev_ip,
             nat_ip=nat_ip,
+            wg_listen_port=wg_listen_port,
+            wg_handshake_timeout=wg_handshake_timeout,
         )
     except NatHolePunchError as exc:
         raise click.ClickException(f"NAT hole punching failed:\n\n{exc}") from exc
@@ -353,6 +378,8 @@ def connect_to_cni(
     node_selector: Optional[Dict[str, str]],
     nat_ip: Optional[str],
     dev_ip: Optional[str],
+    wg_listen_port: int,
+    wg_handshake_timeout: int,
 ) -> None:
     """Tunnel into a CNI network. Uses an existing NAD — no donor pod needed.
 
@@ -361,7 +388,7 @@ def connect_to_cni(
     """
     _require_root()
     _check_tunnel_tool(tunnel_type, wg_subnet)
-    _nat_pre_check(behind_nat, tunnel_type, NAT_HOLE_PUNCH_PORT, WG_DEV_LISTEN_PORT)
+    _nat_pre_check(behind_nat, tunnel_type, NAT_HOLE_PUNCH_PORT, wg_listen_port)
 
     ns = namespace or owner
     v1, apps, custom = _clients()
@@ -383,6 +410,8 @@ def connect_to_cni(
             behind_nat=behind_nat,
             dev_ip=dev_ip,
             nat_ip=nat_ip,
+            wg_listen_port=wg_listen_port,
+            wg_handshake_timeout=wg_handshake_timeout,
         )
     except NatHolePunchError as exc:
         raise click.ClickException(f"NAT hole punching failed:\n\n{exc}") from exc
