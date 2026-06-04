@@ -371,16 +371,23 @@ def stop_wg_vxlan(wg_iface: str, vxlan_iface: str) -> None:
 # ── NAT traversal helpers ─────────────────────────────────────────────────────
 
 
-def get_local_ip_toward(target_ip: str) -> str:
-    """Return the local IP of the interface that the kernel would use to reach target_ip.
+def get_local_ip_toward(target: str) -> str:
+    """Return the local IP of the interface that the kernel would use to reach target.
 
+    Accepts an IPv4 address or a hostname; hostnames are resolved before the
+    routing lookup because ``ip route get`` only accepts numeric addresses.
     Uses ``ip route get`` which honours the routing table including policy routes.
     Raises SetupError if the IP cannot be determined.
     """
-    result = _run("ip", "route", "get", target_ip, check=False)
+    try:
+        resolved = socket.getaddrinfo(target, None, socket.AF_INET)[0][4][0]
+    except socket.gaierror as exc:
+        raise SetupError(f"Cannot resolve {target!r} to an IPv4 address: {exc}") from exc
+
+    result = _run("ip", "route", "get", resolved, check=False)
     if result.returncode != 0:
         raise SetupError(
-            f"Cannot determine local IP toward {target_ip!r}: "
+            f"Cannot determine local IP toward {target!r} ({resolved}): "
             f"'ip route get' failed: {result.stderr.strip()}"
         )
     tokens = result.stdout.split()
@@ -389,7 +396,7 @@ def get_local_ip_toward(target_ip: str) -> str:
         return tokens[src_idx + 1]
     except (ValueError, IndexError):
         raise SetupError(
-            f"Cannot parse local IP from 'ip route get {target_ip}' output: "
+            f"Cannot parse local IP from 'ip route get {resolved}' output: "
             f"{result.stdout.strip()!r}"
         ) from None
 
