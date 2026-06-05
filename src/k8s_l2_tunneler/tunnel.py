@@ -31,6 +31,7 @@ from kubernetes import client as k8s_client
 
 from k8s_l2_tunneler import k8s_ops, net_ops
 from k8s_l2_tunneler.config import (
+    LABEL_TID,
     NAT_HOLE_PUNCH_PORT,
     POD_INTERNAL_PORT,
     WG_DEV_LISTEN_PORT,
@@ -397,9 +398,7 @@ def clean(
     # ── Collect TIDs from k8s pods so we can clean local state ───────────────
     pods = k8s_ops.list_pods_by_owner(v1, owner)
     tids = {
-        pod.metadata.labels.get("tunneler-tid")
-        for pod in pods
-        if pod.metadata and pod.metadata.labels
+        pod.metadata.labels.get(LABEL_TID) for pod in pods if pod.metadata and pod.metadata.labels
     }
     tids.discard(None)
 
