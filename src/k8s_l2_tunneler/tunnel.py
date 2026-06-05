@@ -104,21 +104,21 @@ def connect_cluster(
     cleanup: list[Callable[[], None]] = []
 
     try:
-        print("[1/7] Namespace...")
+        print("[1/10] Namespace...")
         k8s_ops.ensure_namespace(v1, namespace)
 
         if is_harvester:
-            print("[2/7] Harvester ClusterNetwork...")
+            print("[2/10] Harvester ClusterNetwork...")
             k8s_ops.create_harvester_cluster_network(custom, ids)
             cleanup.append(lambda: k8s_ops.delete_harvester_cluster_network(custom, ids))
         else:
-            print("[2/7] (skipping Harvester ClusterNetwork)")
+            print("[2/10] (skipping Harvester ClusterNetwork)")
 
-        print("[3/7] NAD...")
+        print("[3/10] NAD...")
         k8s_ops.create_nad(custom, ids, mtu)
         cleanup.append(lambda: k8s_ops.delete_nad(custom, ids))
 
-        print("[4/7] Tunnel pod...")
+        print("[4/10] Tunnel pod...")
         k8s_ops.create_tunnel_pod_cluster(
             v1,
             ids,
@@ -132,22 +132,22 @@ def connect_cluster(
         )
         cleanup.append(lambda: k8s_ops.delete_pod(v1, namespace, ids.tunnel_pod_name))
 
-        print("[5/7] Waiting for tunnel pod scheduling...")
+        print("[5/10] Waiting for tunnel pod scheduling...")
         node_name = k8s_ops.wait_for_pod_scheduled(v1, namespace, ids.tunnel_pod_name)
 
-        print(f"[5/7] Donor pod → node {node_name}...")
+        print(f"[6/10] Donor pod → node {node_name}...")
         k8s_ops.create_donor_pod(v1, ids, mtu, node_name, tunnel_image)
         cleanup.append(lambda: k8s_ops.delete_pod(v1, namespace, ids.donor_pod_name))  # type: ignore[arg-type]
 
-        print("[6/7] Service...")
+        print("[7/10] Service...")
         k8s_ops.create_service(v1, ids, tunnel_type=tunnel_type)
         cleanup.append(lambda: k8s_ops.delete_service(v1, namespace, ids.service_name))
 
-        print("[6/7] Waiting for pods ready...")
+        print("[8/10] Waiting for pods ready...")
         # node_ip is the internal node IP (useless in NAT mode, but still returned).
         node_ip = k8s_ops.wait_for_pod_ready(v1, namespace, ids.donor_pod_name)  # type: ignore[arg-type]
 
-        print("[7/7] Reading donor identity...")
+        print("[9/10] Reading donor identity...")
         donor_iface = k8s_ops.discover_donor_iface(v1, namespace, ids.donor_pod_name)  # type: ignore[arg-type]
         identity = k8s_ops.read_pod_identity(v1, namespace, ids.donor_pod_name, donor_iface)  # type: ignore[arg-type]
         print(f"      ip={identity.pod_ip} mac={identity.pod_mac} iface={identity.iface}")
@@ -159,7 +159,7 @@ def connect_cluster(
         if tunnel_type == TunnelType.SOCAT:
             if behind_nat:
                 assert dev_ip
-                print("[7/7] NAT socat setup (pod connects outbound to developer)...")
+                print("[10/10] NAT socat setup (pod connects outbound to developer)...")
                 # Must ensure the tunnel pod container is running (phase=Running)
                 # before exec-ing dev_endpoint into it.  We cannot call
                 # wait_for_pod_ready here because /tmp/ready is set only AFTER
@@ -167,7 +167,7 @@ def connect_cluster(
                 k8s_ops.wait_for_pod_running(v1, namespace, ids.tunnel_pod_name)
                 socat_pid = _setup_socat_nat(v1, ids, namespace, dev_ip)
             else:
-                print("[7/7] Starting local socat + TAP...")
+                print("[10/10] Starting local socat + TAP...")
                 socat_pid = net_ops.start_socat(ids, node_ip)
 
             cleanup.append(lambda: net_ops.stop_socat(socat_pid))
@@ -188,12 +188,12 @@ def connect_cluster(
         else:  # VXLAN_WG
             if behind_nat:
                 assert dev_ip
-                print("[7/7] WireGuard NAT key exchange + VXLAN setup...")
+                print("[10/10] WireGuard NAT key exchange + VXLAN setup...")
                 wg_iface = _setup_wg_nat(
                     v1, ids, namespace, dev_ip, wg_subnet, wg_listen_port, wg_handshake_timeout
                 )
             else:
-                print("[7/7] WireGuard key exchange + VXLAN setup...")
+                print("[10/10] WireGuard key exchange + VXLAN setup...")
                 dev_priv, dev_pub = net_ops.generate_wg_keypair()
                 pod_pub = k8s_ops.read_wg_pubkey(v1, namespace, ids.tunnel_pod_name)
                 k8s_ops.write_dev_pubkey(v1, namespace, ids.tunnel_pod_name, dev_pub)
@@ -275,10 +275,10 @@ def connect_cni(
     cleanup: list[Callable[[], None]] = []
 
     try:
-        print("[1/5] Namespace...")
+        print("[1/6] Namespace...")
         k8s_ops.ensure_namespace(v1, namespace)
 
-        print("[2/5] Tunnel pod...")
+        print("[2/6] Tunnel pod...")
         k8s_ops.create_tunnel_pod_cni(
             v1,
             ids,
@@ -294,14 +294,14 @@ def connect_cni(
         )
         cleanup.append(lambda: k8s_ops.delete_pod(v1, namespace, ids.tunnel_pod_name))
 
-        print("[3/5] Service...")
+        print("[3/6] Service...")
         k8s_ops.create_service(v1, ids, tunnel_type=tunnel_type)
         cleanup.append(lambda: k8s_ops.delete_service(v1, namespace, ids.service_name))
 
-        print("[4/5] Waiting for tunnel pod ready...")
+        print("[4/6] Waiting for tunnel pod ready...")
         node_ip = k8s_ops.wait_for_pod_ready(v1, namespace, ids.tunnel_pod_name)
 
-        print("[5/5] Reading net1 identity...")
+        print("[5/6] Reading net1 identity...")
         identity = k8s_ops.read_pod_identity(v1, namespace, ids.tunnel_pod_name, "net1")
         print(f"      ip={identity.pod_ip} mac={identity.pod_mac}")
 
@@ -315,13 +315,13 @@ def connect_cni(
         if tunnel_type == TunnelType.SOCAT:
             if behind_nat:
                 assert dev_ip
-                print("[5/5] NAT socat setup (pod connects outbound to developer)...")
+                print("[6/6] NAT socat setup (pod connects outbound to developer)...")
                 # wait_for_done already guarantees socat is ready (it runs as
                 # part of the 'proceed' phase in the CNI script), so no extra
                 # wait_for_pod_running is needed here.
                 socat_pid = _setup_socat_nat(v1, ids, namespace, dev_ip)
             else:
-                print("[5/5] Starting local socat + TAP...")
+                print("[6/6] Starting local socat + TAP...")
                 socat_pid = net_ops.start_socat(ids, node_ip)
 
             cleanup.append(lambda: net_ops.stop_socat(socat_pid))
@@ -342,12 +342,12 @@ def connect_cni(
         else:  # VXLAN_WG
             if behind_nat:
                 assert dev_ip
-                print("[5/5] WireGuard NAT key exchange + VXLAN setup...")
+                print("[6/6] WireGuard NAT key exchange + VXLAN setup...")
                 wg_iface = _setup_wg_nat(
                     v1, ids, namespace, dev_ip, wg_subnet, wg_listen_port, wg_handshake_timeout
                 )
             else:
-                print("[5/5] WireGuard key exchange + VXLAN setup...")
+                print("[6/6] WireGuard key exchange + VXLAN setup...")
                 dev_priv, dev_pub = net_ops.generate_wg_keypair()
                 pod_pub = k8s_ops.read_wg_pubkey(v1, namespace, ids.tunnel_pod_name)
                 k8s_ops.write_dev_pubkey(v1, namespace, ids.tunnel_pod_name, dev_pub)
