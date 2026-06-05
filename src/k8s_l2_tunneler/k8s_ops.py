@@ -639,7 +639,6 @@ def wait_for_pod_running(v1: client.CoreV1Api, namespace: str, pod_name: str) ->
 
 
 def wait_for_nad_gone(
-    v1: client.CoreV1Api,
     custom: client.CustomObjectsApi,
     owner: str,
 ) -> None:

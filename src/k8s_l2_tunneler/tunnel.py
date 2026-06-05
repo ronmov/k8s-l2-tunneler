@@ -446,7 +446,7 @@ def clean(
         print(
             "Detected Harvester, waiting for NADs to be deleted before deleting ClusterNetworks..."
         )
-        k8s_ops.wait_for_nad_gone(v1, custom, owner)
+        k8s_ops.wait_for_nad_gone(custom, owner)
         for cn in k8s_ops.list_cluster_networks_by_owner(custom, owner):
             name = cn.get("metadata", {}).get("name")
             if name:
