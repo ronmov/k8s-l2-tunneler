@@ -471,7 +471,7 @@ def create_tunnel_pod_cni(
         extra_volumes = []
         extra_mounts = []
 
-    cni_annotaion_value = [{"name": existing_cni_nad, "namespace": existing_cni_ns}]
+    cni_annotation_value = [{"name": existing_cni_nad, "namespace": existing_cni_ns}]
 
     pod = client.V1Pod(
         api_version="v1",
@@ -480,7 +480,7 @@ def create_tunnel_pod_cni(
             name=ids.tunnel_pod_name,
             namespace=ids.namespace,
             labels=_labels(ids, "tunnel"),
-            annotations={"k8s.v1.cni.cncf.io/networks": json.dumps(cni_annotaion_value)},
+            annotations={"k8s.v1.cni.cncf.io/networks": json.dumps(cni_annotation_value)},
         ),
         spec=client.V1PodSpec(
             node_selector=node_selector,
