@@ -215,10 +215,10 @@ def connect_cluster(
             )
 
     except NatHolePunchError:
-        # _run_cleanup(cleanup)
+        _run_cleanup(cleanup)
         raise
     except Exception:
-        # _run_cleanup(cleanup)  # uncomment to auto-cleanup on other errors
+        _run_cleanup(cleanup)
         raise
 
     display_ip = nat_ip or node_ip
