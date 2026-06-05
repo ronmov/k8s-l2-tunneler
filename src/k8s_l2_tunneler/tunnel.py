@@ -316,9 +316,7 @@ def connect_cni(
             if behind_nat:
                 assert dev_ip
                 print("[6/6] NAT socat setup (pod connects outbound to developer)...")
-                # wait_for_done already guarantees socat is ready (it runs as
-                # part of the 'proceed' phase in the CNI script), so no extra
-                # wait_for_pod_running is needed here.
+                # wait_for_tap() below is the synchronisation point for socat readiness
                 socat_pid = _setup_socat_nat(v1, ids, namespace, dev_ip)
             else:
                 print("[6/6] Starting local socat + TAP...")
