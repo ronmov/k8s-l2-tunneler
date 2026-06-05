@@ -70,11 +70,11 @@ def check_wg_installed() -> bool:
 
 
 def _state_path(tid: str) -> pathlib.Path:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
     return STATE_DIR / f"{tid}.json"
 
 
 def save_state(state: LocalState) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
     pathlib.Path(_state_path(state.tid)).write_text(state.to_json())
 
 
