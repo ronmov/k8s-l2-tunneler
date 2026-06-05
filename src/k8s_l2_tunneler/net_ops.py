@@ -473,6 +473,9 @@ def configure_tap(
         _ip("link", "set", tap_name, "address", identity.pod_mac)
 
     _ip("addr", "flush", "dev", tap_name)
+    # Note: in certain CNI implementations the subnet mask given to pods does not represent the real
+    # routable subnet of the cluster.
+    # TODO: Acquire the real subnet mask from the CNI and use it here
     _ip("addr", "add", f"{identity.pod_ip}/8", "dev", tap_name)
     _ip("link", "set", tap_name, "promisc", "on")
     _ip("link", "set", tap_name, "up")
