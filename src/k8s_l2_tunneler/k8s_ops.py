@@ -139,7 +139,7 @@ def detect_harvester(custom: client.CustomObjectsApi) -> bool:
         return True
     except ApiException as exc:
         # 404 = CRD does not exist; 403 = CRD exists but we lack list permission
-        status = cast(bool, exc.status)
+        status = cast(int, exc.status)
         if status in (404, 403):
             return status == 403
         return False
