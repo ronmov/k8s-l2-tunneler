@@ -329,7 +329,8 @@ def create_tunnel_pod_cluster(
     NodePort connection.  This avoids requiring a direct route to the node IP
     and eliminates the port-reuse conflict when probing from port 51820.
     """
-    assert ids.nad_name
+    if not ids.nad_name:
+        raise SetupError("nad_name is required in cluster mode")
     if tunnel_type == TunnelType.SOCAT:
         script = (
             build_tunnel_cluster_script_nat(mtu=mtu)
@@ -393,7 +394,10 @@ def create_donor_pod(
     tunnel_image: str,
 ) -> None:
     """Donor pod pinned to the same node as the tunnel pod."""
-    assert ids.donor_pod_name and ids.nad_name
+    if not ids.nad_name:
+        raise SetupError("nad_name is required for the donor pod")
+    if not ids.donor_pod_name:
+        raise SetupError("donor_pod_name is required for the donor pod")
     script = build_donor_script(mtu=mtu)
     pod = client.V1Pod(
         api_version="v1",
