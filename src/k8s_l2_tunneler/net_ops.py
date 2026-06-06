@@ -39,7 +39,10 @@ from k8s_l2_tunneler.config import (
     NatHolePunchError,
     RouteAlreadyInUseError,
     SetupError,
+    SocatLocalState,
     TunnelIDs,
+    WgLocalState,
+    local_state_from_json,
 )
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -73,14 +76,14 @@ def _state_path(tid: str) -> pathlib.Path:
     return STATE_DIR / f"{tid}.json"
 
 
-def save_state(state: LocalState) -> None:
+def save_state(state: LocalState) -> None:  # LocalState = Union[SocatLocalState, WgLocalState]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     pathlib.Path(_state_path(state.tid)).write_text(state.to_json())
 
 
 def load_state(tid: str) -> Optional[LocalState]:
     try:
-        return LocalState.from_json(pathlib.Path(_state_path(tid)).read_text())
+        return local_state_from_json(pathlib.Path(_state_path(tid)).read_text())
     except (FileNotFoundError, KeyError, TypeError, ValueError):
         return None
 
@@ -318,6 +321,7 @@ def start_wg_vxlan_nat(
 def wait_for_wg_handshake(
     wg_iface: str,
     timeout: int = WG_HANDSHAKE_TIMEOUT,
+    wg_listen_port: int = WG_DEV_LISTEN_PORT,
 ) -> None:
     """Block until `wg show` reports a latest-handshake for wg_iface.
 
@@ -347,13 +351,13 @@ def wait_for_wg_handshake(
         "    predict which port to accept traffic from.  Symmetric NATs cannot be\n"
         "    punched with this technique.\n"
         "  • A firewall on your developer machine is blocking UDP on port\n"
-        f"    {WG_DEV_LISTEN_PORT} (the WireGuard listen port).\n"
+        f"    {wg_listen_port} (the WireGuard listen port).\n"
         "  • The pod cannot route packets to your developer machine's IP.\n"
         "\n"
         "Remediation options:\n"
         "  • Expose a UDP NodePort directly on your NAT device (port-forward\n"
         "    the tunnel NodePort) and run without --cluster-behind-nat.\n"
-        "  • Check your local firewall: sudo ufw allow {WG_DEV_LISTEN_PORT}/udp\n"
+        f"  • Check your local firewall: sudo ufw allow {wg_listen_port}/udp\n"
         "  • Verify the pod can ping your machine: kubectl exec -n <ns> <pod> -- ping <dev-ip>"
     )
 

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List, Optional, cast
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple, cast
 from urllib.parse import urlparse
 
 from kubernetes import client
@@ -33,19 +34,10 @@ from k8s_l2_tunneler.config import (
     LABEL_TID,
     POD_INTERNAL_PORT,
     POD_READY_TIMEOUT,
+    ClusterTunnelIDs,
     DonorIdentity,
     SetupError,
     TunnelIDs,
-    TunnelType,
-)
-from k8s_l2_tunneler.scripts import (
-    build_donor_script,
-    build_tunnel_cluster_script,
-    build_tunnel_cluster_script_nat,
-    build_tunnel_cluster_script_wg,
-    build_tunnel_cni_script,
-    build_tunnel_cni_script_nat,
-    build_tunnel_cni_script_wg,
 )
 
 # ── CRD coordinates ───────────────────────────────────────────────────────────
@@ -78,6 +70,39 @@ def get_apps_client() -> client.AppsV1Api:
 
 def get_custom_client() -> client.CustomObjectsApi:
     return client.CustomObjectsApi()
+
+
+# ── K8s context ───────────────────────────────────────────────────────────────
+
+
+@dataclass
+class K8sContext:
+    """Kubernetes client bundle and cluster properties detected at connection time."""
+
+    v1: client.CoreV1Api
+    apps: client.AppsV1Api
+    custom: client.CustomObjectsApi
+    cni: str
+    is_calico: bool
+    is_harvester: bool
+
+    @classmethod
+    def connect(cls) -> "K8sContext":
+        """Load kubeconfig and detect cluster properties."""
+        load_kube_config()
+        v1 = get_core_client()
+        apps = get_apps_client()
+        custom = get_custom_client()
+        cni = detect_cni(apps)
+        is_harvester = detect_harvester(custom)
+        return cls(
+            v1=v1,
+            apps=apps,
+            custom=custom,
+            cni=cni,
+            is_calico=(cni == "calico"),
+            is_harvester=is_harvester,
+        )
 
 
 # ── Kubeconfig inspection ─────────────────────────────────────────────────────
@@ -180,9 +205,8 @@ def cni_tunnel_exists(v1: client.CoreV1Api, ids: TunnelIDs) -> bool:
 # ── NAD ───────────────────────────────────────────────────────────────────────
 
 
-def create_nad(custom: client.CustomObjectsApi, ids: TunnelIDs, mtu: int) -> None:
+def create_nad(custom: client.CustomObjectsApi, ids: ClusterTunnelIDs, mtu: int) -> None:
     """Create a per-tunnel bridge NAD. hairpinMode=true is required for ARP."""
-    assert ids.nad_name and ids.nad_bridge_name
     cfg = json.dumps(
         {
             "cniVersion": "0.3.1",
@@ -220,9 +244,7 @@ def create_nad(custom: client.CustomObjectsApi, ids: TunnelIDs, mtu: int) -> Non
             raise
 
 
-def delete_nad(custom: client.CustomObjectsApi, ids: TunnelIDs) -> None:
-    if not ids.nad_name:
-        return
+def delete_nad(custom: client.CustomObjectsApi, ids: ClusterTunnelIDs) -> None:
     try:
         custom.delete_namespaced_custom_object(
             group=_NAD_GROUP,
@@ -236,10 +258,17 @@ def delete_nad(custom: client.CustomObjectsApi, ids: TunnelIDs) -> None:
             print(f"  [warn] deleting NAD {ids.nad_name}: {exc.reason}")
 
 
+def delete_nad_by_name(custom: client.CustomObjectsApi, namespace: str, name: str) -> None:
+    """Delete a NAD by explicit namespace and name (used during clean)."""
+    delete_custom_namespaced(custom, _NAD_GROUP, _NAD_VERSION, _NAD_PLURAL, namespace, name)
+
+
 # ── Harvester ClusterNetwork ──────────────────────────────────────────────────
 
 
-def create_harvester_cluster_network(custom: client.CustomObjectsApi, ids: TunnelIDs) -> None:
+def create_harvester_cluster_network(
+    custom: client.CustomObjectsApi, ids: ClusterTunnelIDs
+) -> None:
     """Create the Harvester ClusterNetwork that the NAD VlanConfig references."""
     body = {
         "apiVersion": f"{_HCN_GROUP}/{_HCN_VERSION}",
@@ -262,7 +291,9 @@ def create_harvester_cluster_network(custom: client.CustomObjectsApi, ids: Tunne
             raise
 
 
-def delete_harvester_cluster_network(custom: client.CustomObjectsApi, ids: TunnelIDs) -> None:
+def delete_harvester_cluster_network(
+    custom: client.CustomObjectsApi, ids: ClusterTunnelIDs
+) -> None:
     try:
         custom.delete_cluster_custom_object(
             group=_HCN_GROUP,
@@ -276,6 +307,11 @@ def delete_harvester_cluster_network(custom: client.CustomObjectsApi, ids: Tunne
                 "  [warn] deleting ClusterNetwork "
                 f"{ids.harvester_cluster_network_name}: {exc.reason}"
             )
+
+
+def delete_cluster_network_by_name(custom: client.CustomObjectsApi, name: str) -> None:
+    """Delete a Harvester ClusterNetwork by name (used during clean)."""
+    delete_custom_cluster(custom, _HCN_GROUP, _HCN_VERSION, _HCN_PLURAL, name)
 
 
 # ── Pod creation ──────────────────────────────────────────────────────────────
@@ -300,7 +336,7 @@ def _readiness_probe(sentinel: str = "ready") -> client.V1Probe:
     )
 
 
-def _tun_volume() -> tuple:  # type: ignore[type-arg]
+def _tun_volume() -> Tuple[client.V1VolumeMount, client.V1Volume]:
     return (
         client.V1VolumeMount(name="dev-net-tun", mount_path="/dev/net/tun"),
         client.V1Volume(
@@ -312,42 +348,23 @@ def _tun_volume() -> tuple:  # type: ignore[type-arg]
 
 def create_tunnel_pod_cluster(
     v1: client.CoreV1Api,
-    ids: TunnelIDs,
-    port: int,
-    mtu: int,
-    tunnel_type: TunnelType,
-    wg_subnet: str,
+    ids: ClusterTunnelIDs,
+    script: str,
     tunnel_image: str,
     node_selector: Optional[Dict[str, str]],
-    behind_nat: bool = False,
+    use_tun_device: bool,
 ) -> None:
-    """Cluster-mode tunnel pod. Needs /dev/net/tun for socat mode.
+    """Cluster-mode tunnel pod.
 
-    When behind_nat=True and tunnel_type=SOCAT, a NAT-aware script is used:
-    the pod connects OUTBOUND to the developer's socat listener (written to
-    /tmp/dev_endpoint by the orchestrator) rather than listening for an inbound
-    NodePort connection.  This avoids requiring a direct route to the node IP
-    and eliminates the port-reuse conflict when probing from port 51820.
+    ``use_tun_device=True`` mounts /dev/net/tun (required for socat TAP mode).
+    The caller is responsible for building the appropriate ``script``.
     """
-    if not ids.nad_name:
-        raise SetupError("nad_name is required in cluster mode")
-    if tunnel_type == TunnelType.SOCAT:
-        script = (
-            build_tunnel_cluster_script_nat(mtu=mtu)
-            if behind_nat
-            else build_tunnel_cluster_script(port=port, mtu=mtu)
-        )
-        extra_volumes: List[Any] = []
-        extra_mounts: List[Any] = []
+    extra_mounts: List[Any] = []
+    extra_volumes: List[Any] = []
+    if use_tun_device:
         mount, volume = _tun_volume()
         extra_mounts.append(mount)
         extra_volumes.append(volume)
-    else:
-        script = build_tunnel_cluster_script_wg(
-            port=port, mtu=mtu, vxlan_id=ids.vxlan_id, wg_subnet=wg_subnet
-        )
-        extra_volumes = []
-        extra_mounts = []
 
     pod = client.V1Pod(
         api_version="v1",
@@ -388,17 +405,12 @@ def create_tunnel_pod_cluster(
 
 def create_donor_pod(
     v1: client.CoreV1Api,
-    ids: TunnelIDs,
-    mtu: int,
+    ids: ClusterTunnelIDs,
+    script: str,
     node_name: str,
     tunnel_image: str,
 ) -> None:
     """Donor pod pinned to the same node as the tunnel pod."""
-    if not ids.nad_name:
-        raise SetupError("nad_name is required for the donor pod")
-    if not ids.donor_pod_name:
-        raise SetupError("donor_pod_name is required for the donor pod")
-    script = build_donor_script(mtu=mtu)
     pod = client.V1Pod(
         api_version="v1",
         kind="Pod",
@@ -435,41 +447,24 @@ def create_donor_pod(
 def create_tunnel_pod_cni(
     v1: client.CoreV1Api,
     ids: TunnelIDs,
-    port: int,
-    mtu: int,
+    script: str,
     existing_cni_nad: str,
     existing_cni_ns: str,
-    tunnel_type: TunnelType,
     tunnel_image: str,
-    wg_subnet: str,
     node_selector: Optional[Dict[str, str]],
-    behind_nat: bool = False,
+    use_tun_device: bool,
 ) -> None:
     """CNI-mode tunnel pod annotated with an existing NAD.
 
-    When behind_nat=True and tunnel_type=SOCAT, the NAT-aware script is used
-    (same semantics as create_tunnel_pod_cluster with behind_nat=True).
+    ``use_tun_device=True`` mounts /dev/net/tun (required for socat TAP mode).
+    The caller is responsible for building the appropriate ``script``.
     """
-    if tunnel_type == TunnelType.SOCAT:
-        script = (
-            build_tunnel_cni_script_nat(mtu=mtu)
-            if behind_nat
-            else build_tunnel_cni_script(port=port, mtu=mtu)
-        )
-        extra_volumes: List[Any] = []
-        extra_mounts: List[Any] = []
+    extra_mounts: List[Any] = []
+    extra_volumes: List[Any] = []
+    if use_tun_device:
         mount, volume = _tun_volume()
         extra_mounts.append(mount)
         extra_volumes.append(volume)
-    else:
-        script = build_tunnel_cni_script_wg(
-            port=port,
-            mtu=mtu,
-            vxlan_id=ids.vxlan_id,
-            wg_subnet=wg_subnet,
-        )
-        extra_volumes = []
-        extra_mounts = []
 
     cni_annotation_value = [{"name": existing_cni_nad, "namespace": existing_cni_ns}]
 
@@ -513,15 +508,15 @@ def create_tunnel_pod_cni(
 def create_service(
     v1: client.CoreV1Api,
     ids: TunnelIDs,
-    tunnel_type: TunnelType,
+    use_local_traffic_policy: bool = False,
 ) -> None:
     """Create a UDP NodePort service pointing at the tunnel pod.
 
-    For vxlan-wg, sets externalTrafficPolicy=Local so the WireGuard endpoint
-    address seen by the pod matches the actual client NodeIP.
+    ``use_local_traffic_policy=True`` sets externalTrafficPolicy=Local so the
+    WireGuard endpoint address seen by the pod matches the actual client NodeIP.
     """
     extra_kwargs: Dict[Any, Any] = {}
-    if tunnel_type == TunnelType.VXLAN_WG:
+    if use_local_traffic_policy:
         extra_kwargs["external_traffic_policy"] = "Local"
 
     svc = client.V1Service(

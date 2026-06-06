@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from enum import Enum, unique
 from pathlib import Path
-from typing import Final, Optional
+from typing import Dict, Final, Optional, Union
 
 # ── Pod image ─────────────────────────────────────────────────────────────────
 
@@ -30,17 +30,12 @@ WG_DEV_CLIENT_ID: Final = "2"
 # ── NAT traversal ─────────────────────────────────────────────────────────────
 
 # UDP port the developer machine listens on to receive the pod's NAT probe.
-# The pod sends one UDP datagram FROM POD_INTERNAL_PORT to this port so the
-# NAT creates a binding that the developer can reverse-connect through.
 NAT_HOLE_PUNCH_PORT: int = 4500
 
-# WireGuard listen port on the developer machine in NAT mode.  The pod's WG
-# initiates to this port (punching the NAT), so the developer must NOT be
-# behind a NAT that blocks incoming UDP on this port.
+# WireGuard listen port on the developer machine in NAT mode.
 WG_DEV_LISTEN_PORT: int = 51821
 
 # Seconds to wait for WireGuard handshake to complete after key exchange.
-# Also used as the timeout before declaring NAT hole punching as failed.
 WG_HANDSHAKE_TIMEOUT: int = 30
 
 # ── Timeouts ──────────────────────────────────────────────────────────────────
@@ -86,26 +81,44 @@ class RouteAlreadyInUseError(TunnelerError):
     """A route already exists."""
 
 
-# ── Dataclasses ───────────────────────────────────────────────────────────────
+# ── Tunnel Types ──────────────────────────────────────────────────────────────
+
+
+@unique
+class TunnelType(str, Enum):
+    VXLAN_WG = "vxlan-wg"
+    SOCAT = "socat"
+
+
+DEFAULT_TUNNEL_TYPE = TunnelType.VXLAN_WG
+
+
+# ── Resource IDs ──────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
 class TunnelIDs:
-    """All Kubernetes and local resource names for one tunnel instance."""
+    """Resource names shared by both cluster and CNI tunnel modes."""
 
     tid: str
     mode: str  # "cluster" | "cni"
     owner: str
     namespace: str
     tunnel_pod_name: str
-    donor_pod_name: Optional[str]  # None in cni mode
     service_name: str
-    nad_name: Optional[str]  # None in cni mode (uses existing NAD)
-    nad_bridge_name: Optional[str]  # None in cni mode
-    harvester_cluster_network_name: Optional[str]  # None in cni mode
     local_tap_name: str
     node_port: int
     vxlan_id: int  # VXLAN VNI derived from tid; used only in vxlan-wg mode
+
+
+@dataclass(frozen=True)
+class ClusterTunnelIDs(TunnelIDs):
+    """Resource names for a cluster-mode tunnel (adds donor pod + NAD fields)."""
+
+    donor_pod_name: str
+    nad_name: str
+    nad_bridge_name: str
+    harvester_cluster_network_name: Optional[str] = None  # None when not Harvester
 
 
 @dataclass(frozen=True)
@@ -118,32 +131,114 @@ class DonorIdentity:
     prefix: int  # subnet prefix length from the original CIDR assignment
 
 
+# ── Local state ───────────────────────────────────────────────────────────────
+
+
 @dataclass(frozen=True)
-class LocalState:
-    """Minimal local-only state. Everything else is re-derived from k8s labels."""
+class SocatLocalState:
+    """Persisted state for a socat-backed tunnel."""
 
     tid: str
-    tunnel_type: TunnelType
     local_tap: str
-    socat_pid: Optional[int] = None  # socat mode only
-    wg_iface: Optional[str] = None  # vxlan-wg mode only
+    socat_pid: int
 
     def to_json(self) -> str:
-        return json.dumps(self.__dict__, indent=2)
-
-    @staticmethod
-    def from_json(raw: str) -> LocalState:
-        return LocalState(**json.loads(raw))
-
-
-# ── Tunnel Types ──────────────────────────────────────────────────────────────
-
-
-@unique
-class TunnelType(str, Enum):
-    VXLAN_WG = "vxlan-wg"
-    SOCAT = "socat"
+        return json.dumps(
+            {
+                "tid": self.tid,
+                "local_tap": self.local_tap,
+                "socat_pid": self.socat_pid,
+                "tunnel_type": TunnelType.SOCAT.value,
+            }
+        )
 
 
-TUNNEL_TYPE_VALUES = frozenset([m.value for m in TunnelType])
-DEFAULT_TUNNEL_TYPE = TunnelType.VXLAN_WG
+@dataclass(frozen=True)
+class WgLocalState:
+    """Persisted state for a WireGuard/VXLAN-backed tunnel."""
+
+    tid: str
+    local_tap: str
+    wg_iface: str
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "tid": self.tid,
+                "local_tap": self.local_tap,
+                "wg_iface": self.wg_iface,
+                "tunnel_type": TunnelType.VXLAN_WG.value,
+            }
+        )
+
+
+# Union type used wherever either local state variant is accepted.
+LocalState = Union[SocatLocalState, WgLocalState]
+
+
+def local_state_from_json(raw: str) -> LocalState:
+    """Reconstruct a LocalState from its JSON representation."""
+    data = json.loads(raw)
+    if data.get("tunnel_type") == TunnelType.SOCAT.value:
+        return SocatLocalState(
+            tid=data["tid"],
+            local_tap=data["local_tap"],
+            socat_pid=data["socat_pid"],
+        )
+    return WgLocalState(
+        tid=data["tid"],
+        local_tap=data["local_tap"],
+        wg_iface=data["wg_iface"],
+    )
+
+
+# ── NAT config ────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class NatConfig:
+    """Fully-resolved NAT traversal parameters.
+
+    Created only when --cluster-behind-nat is set. All fields are concrete
+    (no Optional) so callers inside the orchestrator never need to re-check
+    whether values were provided.
+    """
+
+    dev_ip: str
+    nat_ip: str
+    wg_listen_port: int = WG_DEV_LISTEN_PORT
+    wg_handshake_timeout: int = WG_HANDSHAKE_TIMEOUT
+
+
+# ── Connect requests ──────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class TunnelRequest:
+    """Validated inputs shared by connect-to-cluster and connect-to-cni.
+
+    ``nat=None`` means direct-route mode; a NatConfig value means NAT mode.
+    """
+
+    namespace: str
+    owner: str
+    mtu: int
+    local_iface_name: Optional[str]
+    tunnel_type: TunnelType
+    wg_subnet: str
+    tunnel_image: str
+    node_selector: Optional[Dict[str, str]]
+    nat: Optional[NatConfig] = None
+
+
+@dataclass(frozen=True)
+class ClusterConnectRequest(TunnelRequest):
+    """Request to establish a cluster-mode tunnel (tunnel pod + donor pod + NAD)."""
+
+
+@dataclass(frozen=True)
+class CniConnectRequest(TunnelRequest):
+    """Request to establish a CNI-mode tunnel (single pod using an existing NAD)."""
+
+    cni_name: str = ""
+    cni_ns: str = ""

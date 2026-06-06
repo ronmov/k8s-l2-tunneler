@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from typing import Optional
 
-from k8s_l2_tunneler.config import NODEPORT_MAX, NODEPORT_MIN, TunnelIDs
+from k8s_l2_tunneler.config import NODEPORT_MAX, NODEPORT_MIN, ClusterTunnelIDs, TunnelIDs
 
 _SLOTS: int = NODEPORT_MAX - NODEPORT_MIN + 1
 _VXLAN_MAX: int = 16777215  # 24-bit VNI space
@@ -30,25 +30,25 @@ def _vxlan_id(key: str) -> int:
 
 def derive_cluster_ids(
     namespace: str, owner: str, local_iface_name: Optional[str] = None
-) -> TunnelIDs:
+) -> ClusterTunnelIDs:
     """IDs for a cluster-network tunnel (tunnel pod + donor pod + new NAD)."""
     key = f"cluster/{namespace}/{owner}"
     tid = _tid(key)
     tap_name = local_iface_name or f"tap-{tid}"
-    return TunnelIDs(
+    return ClusterTunnelIDs(
         tid=tid,
         mode="cluster",
         owner=owner,
         namespace=namespace,
         tunnel_pod_name=f"tunneler-{tid}",
-        donor_pod_name=f"tunneler-donor-{tid}",
         service_name=f"tunneler-svc-{tid}",
-        nad_name=f"tunneler-nad-{tid}",
-        nad_bridge_name=f"nad-{tid[:8]}-br",
-        harvester_cluster_network_name=f"nad-{tid[:8]}",
         local_tap_name=tap_name,
         node_port=_port(key),
         vxlan_id=_vxlan_id(key),
+        donor_pod_name=f"tunneler-donor-{tid}",
+        nad_name=f"tunneler-nad-{tid}",
+        nad_bridge_name=f"nad-{tid[:8]}-br",
+        harvester_cluster_network_name=f"nad-{tid[:8]}",
     )
 
 
@@ -65,11 +65,7 @@ def derive_cni_ids(
         owner=owner,
         namespace=namespace,
         tunnel_pod_name=f"tunneler-{tid}",
-        donor_pod_name=None,
         service_name=f"tunneler-svc-{tid}",
-        nad_name=None,
-        harvester_cluster_network_name=None,
-        nad_bridge_name=None,
         local_tap_name=tap_name,
         node_port=_port(key),
         vxlan_id=_vxlan_id(key),
