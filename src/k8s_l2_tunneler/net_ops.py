@@ -39,9 +39,7 @@ from k8s_l2_tunneler.config import (
     NatHolePunchError,
     RouteAlreadyInUseError,
     SetupError,
-    SocatLocalState,
     TunnelIDs,
-    WgLocalState,
     local_state_from_json,
 )
 

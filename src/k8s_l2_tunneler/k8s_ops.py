@@ -87,7 +87,7 @@ class K8sContext:
     is_harvester: bool
 
     @classmethod
-    def connect(cls) -> "K8sContext":
+    def connect(cls) -> K8sContext:
         """Load kubeconfig and detect cluster properties."""
         load_kube_config()
         v1 = get_core_client()

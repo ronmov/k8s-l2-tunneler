@@ -28,7 +28,7 @@ NatHolePunchError is raised with a descriptive message.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from kubernetes import client as k8s_client
 
@@ -136,9 +136,7 @@ class TunnelOrchestrator:
 
             print(f"[6/10] Donor pod → node {node_name}...")
             donor_script = build_donor_script(mtu=req.mtu)
-            k8s_ops.create_donor_pod(
-                self._ctx.v1, ids, donor_script, node_name, req.tunnel_image
-            )
+            k8s_ops.create_donor_pod(self._ctx.v1, ids, donor_script, node_name, req.tunnel_image)
             cleanup.append(
                 lambda: k8s_ops.delete_pod(self._ctx.v1, req.namespace, ids.donor_pod_name)
             )
@@ -154,9 +152,7 @@ class TunnelOrchestrator:
             )
 
             print("[8/10] Waiting for pods ready...")
-            node_ip = k8s_ops.wait_for_pod_ready(
-                self._ctx.v1, req.namespace, ids.donor_pod_name
-            )
+            node_ip = k8s_ops.wait_for_pod_ready(self._ctx.v1, req.namespace, ids.donor_pod_name)
 
             print("[9/10] Reading donor identity...")
             donor_iface = k8s_ops.discover_donor_iface(
@@ -186,7 +182,9 @@ class TunnelOrchestrator:
 
     def connect_cni(self, req: CniConnectRequest) -> None:
         """Single tunnel pod annotated with an existing CNI NAD. No donor pod needed."""
-        ids = derive_cni_ids(req.namespace, req.owner, req.cni_name, req.cni_ns, req.local_iface_name)
+        ids = derive_cni_ids(
+            req.namespace, req.owner, req.cni_name, req.cni_ns, req.local_iface_name
+        )
 
         if k8s_ops.cni_tunnel_exists(self._ctx.v1, ids):
             raise AlreadyExistsError(
@@ -237,9 +235,7 @@ class TunnelOrchestrator:
             )
 
             print("[4/6] Waiting for tunnel pod ready...")
-            node_ip = k8s_ops.wait_for_pod_ready(
-                self._ctx.v1, req.namespace, ids.tunnel_pod_name
-            )
+            node_ip = k8s_ops.wait_for_pod_ready(self._ctx.v1, req.namespace, ids.tunnel_pod_name)
 
             print("[5/6] Reading net1 identity...")
             identity = k8s_ops.read_pod_identity(
@@ -248,7 +244,7 @@ class TunnelOrchestrator:
             print(f"      ip={identity.pod_ip} mac={identity.pod_mac}")
 
             k8s_ops.signal_proceed(self._ctx.v1, req.namespace, ids.tunnel_pod_name)
-            # TODO: Calling wait_for_done on the tunnel pod hangs forever on using wireguard because:
+            # TODO: Calling wait_for_done on the tunnel pod hangs forever using wireguard because:
             # `[pod] Waiting for orchestrator to write the developer public key` -
             # the key is never written because the client writes it later on during this function.
             # Not calling it is a race.
@@ -263,8 +259,14 @@ class TunnelOrchestrator:
 
         display_ip = req.nat.nat_ip if req.nat else node_ip
         _print_success_cni(
-            ids, identity, display_ip, self._ctx.is_calico, req.mtu,
-            req.cni_name, req.tunnel_type, req.nat
+            ids,
+            identity,
+            display_ip,
+            self._ctx.is_calico,
+            req.mtu,
+            req.cni_name,
+            req.tunnel_type,
+            req.nat,
         )
 
     # ── clean ─────────────────────────────────────────────────────────────────
@@ -319,7 +321,8 @@ class TunnelOrchestrator:
             # Harvester ClusterNetworks has a strict webhook that forces the NAD deletion
             # before the ClusterNetwork deletion.
             print(
-                "Detected Harvester, waiting for NADs to be deleted before deleting ClusterNetworks..."
+                """Detected Harvester,
+                waiting for NADs to be deleted before deleting ClusterNetworks..."""
             )
             k8s_ops.wait_for_nad_gone(self._ctx.custom, owner)
             for cn in k8s_ops.list_cluster_networks_by_owner(self._ctx.custom, owner):
@@ -403,12 +406,8 @@ class TunnelOrchestrator:
             else:
                 print(f"{step_label} WireGuard key exchange + VXLAN setup...")
                 dev_priv, dev_pub = net_ops.generate_wg_keypair()
-                pod_pub = k8s_ops.read_wg_pubkey(
-                    self._ctx.v1, req.namespace, ids.tunnel_pod_name
-                )
-                k8s_ops.write_dev_pubkey(
-                    self._ctx.v1, req.namespace, ids.tunnel_pod_name, dev_pub
-                )
+                pod_pub = k8s_ops.read_wg_pubkey(self._ctx.v1, req.namespace, ids.tunnel_pod_name)
+                k8s_ops.write_dev_pubkey(self._ctx.v1, req.namespace, ids.tunnel_pod_name, dev_pub)
                 wg_iface = net_ops.start_wg_vxlan(ids, node_ip, pod_pub, dev_priv, req.wg_subnet)
 
             cleanup.append(lambda: net_ops.stop_wg_vxlan(wg_iface, ids.local_tap_name))
@@ -628,9 +627,7 @@ def _print_success_cluster(
     mac_note = "own random MAC (Calico)" if is_calico else identity.pod_mac
     nat_note = f"   NAT  hole-punched via {display_ip} (UDP)\n" if nat else ""
     print(
-        f"\n✅  Cluster tunnel ready ({tunnel_type}"
-        + (" + NAT traversal" if nat else "")
-        + ").\n"
+        f"\n✅  Cluster tunnel ready ({tunnel_type}" + (" + NAT traversal" if nat else "") + ").\n"
         f"   TAP  {ids.local_tap_name}  {identity.pod_ip}/{identity.prefix}\n"
         f"   MAC  {mac_note}\n"
         f"{nat_note}"

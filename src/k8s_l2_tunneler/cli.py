@@ -11,7 +11,8 @@ No Kubernetes or networking logic lives here.
 from __future__ import annotations
 
 import sys
-from typing import Dict, List, Optional
+from collections.abc import Callable
+from typing import Any, Dict, Optional, TypeVar
 
 import click
 
@@ -26,8 +27,8 @@ from k8s_l2_tunneler.config import (
     ClusterConnectRequest,
     CniConnectRequest,
     NatHolePunchError,
-    TunnelType,
     TunnelerError,
+    TunnelType,
 )
 from k8s_l2_tunneler.k8s_ops import K8sContext
 from k8s_l2_tunneler.tunnel import TunnelOrchestrator, resolve_nat_config
@@ -35,9 +36,10 @@ from k8s_l2_tunneler.tunnel import TunnelOrchestrator, resolve_nat_config
 # ── Shared option groups ──────────────────────────────────────────────────────
 
 _TUNNEL_TYPE_VALUES = [t.value for t in TunnelType]
+F = TypeVar("F", bound=Callable[..., Any])
 
 
-def _add_common_options(fn):
+def _add_common_options(fn: F) -> F:
     """Options shared by connect-to-cluster and connect-to-cni."""
     decorators = [
         click.option("--owner", required=True, help="Logical owner tag (used in resource names)."),
@@ -97,7 +99,7 @@ def _add_common_options(fn):
     return fn
 
 
-def _add_nat_options(fn):
+def _add_nat_options(fn: F) -> F:
     """Options for NAT traversal mode (--cluster-behind-nat)."""
     decorators = [
         click.option(
@@ -132,7 +134,7 @@ def _add_nat_options(fn):
     return fn
 
 
-def _add_wg_options(fn):
+def _add_wg_options(fn: F) -> F:
     """WireGuard-specific options. Only relevant when --tunnel-type=vxlan-wg."""
     decorators = [
         click.option(
@@ -151,8 +153,7 @@ def _add_wg_options(fn):
             show_default=True,
             type=int,
             help=(
-                "Seconds to wait for WireGuard handshake to complete in NAT mode "
-                "(vxlan-wg only)."
+                "Seconds to wait for WireGuard handshake to complete in NAT mode (vxlan-wg only)."
             ),
         ),
     ]
@@ -373,8 +374,8 @@ def list_tunnels() -> None:
         print(
             f"  tid={state.tid}  tap={state.local_tap}  "
             + (
-                f"socat_pid={state.socat_pid}"  # type: ignore[union-attr]
+                f"socat_pid={state.socat_pid}"
                 if hasattr(state, "socat_pid")
-                else f"wg_iface={state.wg_iface}"  # type: ignore[union-attr]
+                else f"wg_iface={state.wg_iface}"
             )
         )
